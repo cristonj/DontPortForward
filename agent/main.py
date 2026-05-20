@@ -230,17 +230,17 @@ class HeartbeatThread(threading.Thread):
     def __init__(self, agent: "Agent"):
         super().__init__(daemon=True)
         self.agent = agent
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
         self._consecutive_failures = 0
 
     def run(self):
-        while not self._stop.is_set() and self.agent.running:
+        while not self._stop_event.is_set() and self.agent.running:
             ok = self.agent.send_heartbeat()
             if ok:
                 if self._consecutive_failures > 0:
                     print("Heartbeat: network restored, resuming normal interval.")
                 self._consecutive_failures = 0
-                self._stop.wait(timeout=self.agent.polling_rate)
+                self._stop_event.wait(timeout=self.agent.polling_rate)
             else:
                 self._consecutive_failures += 1
                 if self._consecutive_failures == 1 or self._consecutive_failures % 5 == 0:
@@ -249,10 +249,10 @@ class HeartbeatThread(threading.Thread):
                         f"(failure #{self._consecutive_failures}), "
                         f"retrying in {self.RETRY_INTERVAL_S}s"
                     )
-                self._stop.wait(timeout=self.RETRY_INTERVAL_S)
+                self._stop_event.wait(timeout=self.RETRY_INTERVAL_S)
 
     def stop(self):
-        self._stop.set()
+        self._stop_event.set()
 
 
 class CommandExecutor(threading.Thread):
