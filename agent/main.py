@@ -215,6 +215,46 @@ class FileSyncer(threading.Thread):
     def stop(self):
         self.should_stop = True
 
+class HeartbeatThread(threading.Thread):
+    """Sends device heartbeats on a dedicated thread.
+
+    Decoupled from the command-polling loop so a slow or failed network
+    never delays command dispatch.  On network failure the thread retries
+    every RETRY_INTERVAL_S seconds so the device reappears in the web UI
+    within seconds of connectivity returning, rather than waiting the full
+    polling cycle.
+    """
+
+    RETRY_INTERVAL_S = 10  # seconds between retries while the network is down
+
+    def __init__(self, agent: "Agent"):
+        super().__init__(daemon=True)
+        self.agent = agent
+        self._stop_event = threading.Event()
+        self._consecutive_failures = 0
+
+    def run(self):
+        while not self._stop_event.is_set() and self.agent.running:
+            ok = self.agent.send_heartbeat()
+            if ok:
+                if self._consecutive_failures > 0:
+                    print("Heartbeat: network restored, resuming normal interval.")
+                self._consecutive_failures = 0
+                self._stop_event.wait(timeout=self.agent.polling_rate)
+            else:
+                self._consecutive_failures += 1
+                if self._consecutive_failures == 1 or self._consecutive_failures % 5 == 0:
+                    print(
+                        f"Heartbeat: network unavailable "
+                        f"(failure #{self._consecutive_failures}), "
+                        f"retrying in {self.RETRY_INTERVAL_S}s"
+                    )
+                self._stop_event.wait(timeout=self.RETRY_INTERVAL_S)
+
+    def stop(self):
+        self._stop_event.set()
+
+
 class CommandExecutor(threading.Thread):
     """
     Handles the execution of a single command (shell or API) in a separate thread.
@@ -612,6 +652,8 @@ class Agent:
             self.device_watch = self.doc_ref.on_snapshot(self.on_device_update)
         except Exception as e:
             print(f"Failed to subscribe to device config updates (will run with current config): {type(e).__name__}: {e}")
+
+        self.heartbeat_thread = HeartbeatThread(self)
     
     def load_config_from_firestore(self):
         """Load configuration from Firestore device document on boot.
@@ -876,12 +918,13 @@ class Agent:
             print(f"Error checking for pending commands: {e}")
             return False
 
-    def send_heartbeat(self):
-        """Send heartbeat with graceful error handling.
+    def send_heartbeat(self) -> bool:
+        """Send heartbeat to Firestore. Returns True on success, False on failure.
 
-        Kept on a short retry budget so the main polling loop can't get stuck
-        here during a network outage — the next loop iteration will retry, and
-        meanwhile running commands continue executing in their own threads.
+        Called by HeartbeatThread — kept on a modest retry budget so individual
+        attempts stay short; the thread itself handles the retry loop with a
+        short interval between failures so the device comes back online quickly
+        once the network recovers.
         """
         try:
             info = self.fetch_agent_info()
@@ -893,17 +936,19 @@ class Agent:
             if info.get('git'):
                 update_data['git'] = info.get('git')
 
-            with_retry(
+            result = with_retry(
                 lambda: self.doc_ref.update(update_data),
-                max_retries=2,
+                max_retries=3,
                 retry_delay=1.0,
-                max_delay=3.0,
+                max_delay=5.0,
                 operation_name="send heartbeat",
                 suppress_final_error=True,
                 should_stop=lambda: not self.running,
             )
+            return result is not None
         except Exception as e:
             print(f"Error preparing heartbeat: {e}")
+            return False
 
     def start_file_syncer(self):
         """Start the file syncer if not already running."""
@@ -914,8 +959,10 @@ class Agent:
         # Keep the real-time listener open permanently — commands fire instantly via push.
         # Additionally, periodically verify listener health and poll as a fallback,
         # since gRPC-based listeners can silently disconnect after extended periods.
+        # Heartbeating runs on its own thread so network failures never block this loop.
         self.start_watching()
         self.start_file_syncer()
+        self.heartbeat_thread.start()
 
         while self.running:
             finished_ids = [cmd_id for cmd_id, thread in self.active_commands.items() if not thread.is_alive()]
@@ -923,11 +970,12 @@ class Agent:
                 print(f"Command {cmd_id} finished.")
                 del self.active_commands[cmd_id]
 
-            self.send_heartbeat()
             self.check_listener_health()
             time.sleep(self.polling_rate)
 
+        self.heartbeat_thread.stop()
         self.file_syncer.stop()
+        self.heartbeat_thread.join(timeout=5)
         self.file_syncer.join()
 
     def on_command_snapshot(self, col_snapshot, changes, read_time):
