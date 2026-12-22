@@ -125,6 +125,20 @@ class UpdaterTest(RepoTest):
         self.assertTrue(self.updater.rollback())
         self.assertEqual(self.head(), self.first)
 
+    def test_lock_from_an_interrupted_command_is_removed_once_old(self):
+        latest = self.publish(GOOD.replace("{name}", "two"))
+        locks = [self.clone / ".git" / "index.lock", self.clone / ".git" / "refs" / "remotes" / "origin" / "main.lock"]
+        for lock in locks:
+            lock.touch()
+        self.assertFalse(self.updater.update())
+        self.assertTrue(all(lock.exists() for lock in locks))  # Another command may still be running.
+        for lock in locks:
+            os.utime(lock, (0, 0))
+        self.assertFalse(self.updater.update())
+        self.assertFalse(any(lock.exists() for lock in locks))
+        self.assertTrue(self.updater.update())
+        self.assertEqual(self.head(), latest)
+
     def test_unreachable_origin_is_not_fatal(self):
         shutil.move(self.origin, self.tmp / "gone")
         self.assertFalse(self.updater.update())

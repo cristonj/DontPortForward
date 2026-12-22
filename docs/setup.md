@@ -94,7 +94,7 @@ These are environment variables on the device. Put them in `web/.env.local` and 
 
 The launcher checks your fork every minute and installs new commits on the branch you cloned. It stops running commands, starts the new agent and runs the startup file again. It leaves the device alone if you changed tracked files there or the branch has diverged.
 
-If a new version fails to start three times, the launcher returns to the previous one and waits for a newer commit.
+A lock left by a power cut during an update is removed after an hour. If a new version fails to start three times, the launcher returns to the previous one and waits for a newer commit.
 
 New Python packages are not installed for you. Run `pip install -r agent/requirements.txt` on the device before you push a change that needs one.
 

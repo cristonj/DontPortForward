@@ -25,6 +25,8 @@ MAX_BACKOFF_S = 300
 FAILURES_BEFORE_ROLLBACK = 3
 # The agent needs a few seconds to stop the commands it started.
 STOP_TIMEOUT_S = 15
+# Longer than any git command here can take.
+STALE_LOCK_S = 3600
 
 
 def log(message: str) -> None:
@@ -133,6 +135,8 @@ class Updater:
             self.git("merge", "--ff-only", "--quiet", upstream)
         except (RuntimeError, OSError, subprocess.SubprocessError) as e:
             self._log_once(f"Could not update: {e}")
+            if ".lock" in str(e):
+                self.clear_stale_locks()
             return False
 
         # Keep the last commit that worked if another update is still on trial.
@@ -144,6 +148,17 @@ class Updater:
             log(str(e))
             return not self.rollback()
         return True
+
+    def clear_stale_locks(self) -> None:
+        """Losing power during a git command leaves a lock that blocks every later update."""
+        folder = self.state_file.parent
+        for lock in [*folder.glob("*.lock"), *folder.glob("refs/**/*.lock")]:
+            try:
+                if time.time() - lock.stat().st_mtime > STALE_LOCK_S:
+                    lock.unlink()
+                    log(f"Removed {lock.name}, left behind by an interrupted git command.")
+            except OSError as e:
+                log(f"Could not remove {lock.name}: {e}")
 
     def check_code(self) -> None:
         """Catch code this Python cannot even parse before switching to it."""
