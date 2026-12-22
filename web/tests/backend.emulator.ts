@@ -18,10 +18,12 @@ const asAgent = (path: string, data: object) =>
 
 beforeAll(async () => {
   env = await initializeTestEnvironment({
-    projectId: "demo-dpf-backend",
+    projectId: "demo-dpf",
     firestore: { rules: read("firestore.rules") },
     storage: { rules: read("storage.rules") },
   });
+  await env.clearFirestore();
+  await env.clearStorage();
   const owner = env.authenticatedContext("owner", { email: OWNER, email_verified: true });
   firebase.db = owner.firestore();
   const storage = owner.storage();
