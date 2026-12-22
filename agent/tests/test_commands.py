@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from dpf import executor
-from dpf.executor import MAX_STREAM_BYTES, CommandExecutor, truncate
+from dpf.executor import MAX_BUFFER_BYTES, MAX_STREAM_BYTES, CommandExecutor, OutputBuffer, truncate
 from dpf.settings import AGENT_DIR, DeviceConfig
 
 from .fake_firestore import FakeFirestore
@@ -68,9 +68,19 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(result["error"], "no\n")
         self.assertEqual(result["return_code"], 3)
         self.assertEqual((result["output_lines"], result["error_lines"]), (1, 1))
-        for field in ("started_at", "completed_at", "last_activity"):
-            self.assertIn(field, result)
-        self.assertEqual(ref.history[1]["status"], "processing")
+        self.assertLessEqual({"completed_at", "last_activity"}, set(result))
+
+    def test_long_command_is_marked_processing(self):
+        ref, _ = self.queue(command=self.script("import time; time.sleep(1)"))
+        self.assertIn("started_at", self.finished(ref))
+        self.assertEqual([c["status"] for c in ref.history if "status" in c], ["pending", "processing", "completed"])
+
+    def test_quick_command_is_written_once(self):
+        with mock.patch.object(executor, "CLAIM_AFTER_S", 20):
+            ref, _ = self.queue(command=self.script("print('ok')"))
+            self.finished(ref)
+        self.assertEqual([c["status"] for c in ref.history], ["pending", "completed"])
+        self.assertFalse(ref.watchers)
 
     def test_runs_in_the_agent_folder(self):
         ref, _ = self.queue(command=self.script("import os; print(os.getcwd())"))
@@ -103,6 +113,23 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(ref.data["output"], "ready\n")
         self.assertEqual(ref.data["error"], "")
         self.assertEqual(ref.data["status"], "processing")
+
+    def test_output_request_can_limit_what_is_sent(self):
+        ref, command = self.queue(command=self.script("import time; print('x' * 5000 + 'end'); time.sleep(30)"))
+        ref.wait_for(lambda d: d["status"] == "processing" and command.stdout.total)
+        ref.update({"output_request": {"seconds": 60, "request_id": "a", "max_chars": 5}})
+        self.assertEqual(ref.data["output"], "... (truncated)\nxend\n")
+
+    def test_unchanged_output_is_not_sent_again(self):
+        ref, command = self.queue(command=self.script("import time; print('same'); time.sleep(30)"))
+        ref.wait_for(lambda d: d["status"] == "processing" and command.stdout.total)
+        sent = []
+        for request_id in ("a", "b"):
+            ref.update({"output_request": {"seconds": 60, "request_id": request_id}})
+            sent.append("output" in ref.history[-1])
+            self.assertNotIn("output_request", ref.data)
+        self.assertEqual(sent, [True, False])
+        self.assertEqual(ref.data["output"], "same\n")
 
     def test_late_output_request_keeps_the_full_output(self):
         ref, command = self.queue(command=self.script("print('all of it')"))
@@ -184,7 +211,7 @@ class CommandTest(unittest.TestCase):
 
     def test_interrupted_command_stops_and_leaves_its_document_open(self):
         ref, command = self.queue(command=self.script("import time; print('up'); time.sleep(60)"))
-        ref.wait_for(lambda _: command.stdout.total)
+        ref.wait_for(lambda d: d["status"] == "processing" and command.stdout.total)
         command.interrupt()
         command.join(10)
         self.assertFalse(command.is_alive() or command.running)
@@ -196,6 +223,47 @@ class CommandTest(unittest.TestCase):
             command.join(20)
         self.assertEqual(self.later[0][1]["output"], "kept\n")
         self.assertEqual(self.later[0][1]["status"], "completed")
+
+
+class OutputBufferTest(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        patch = mock.patch.object(executor.time, "monotonic", lambda: self.now)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.buffer = OutputBuffer()
+
+    def write(self, *parts, seconds=1.0):
+        for part in parts:
+            self.buffer.append(part)
+            self.now += seconds
+
+    def test_counts_lines_including_an_unfinished_one(self):
+        self.assertEqual(self.buffer.total, 0)
+        self.write(b"a\nb\n")
+        self.assertEqual(self.buffer.total, 2)
+        self.write(b"c")
+        self.assertEqual(self.buffer.total, 3)
+
+    def test_recent_output_starts_with_a_whole_line(self):
+        self.write(b"old\nhal", b"f\nnew\n", b"newer\n")
+        self.assertEqual(self.buffer.text(2.5), "new\nnewer\n")
+        self.assertEqual(self.buffer.text(1.5), "newer\n")
+        self.assertEqual(self.buffer.text(0.5), "")
+
+    def test_memory_is_bounded_without_line_breaks(self):
+        self.write(*[b"x" * 65_536] * 40)
+        self.assertLessEqual(len(self.buffer.text()), MAX_BUFFER_BYTES)
+
+    def test_progress_bars_keep_their_last_state(self):
+        self.write(b"10%\r50%\r100%\r\ndone\r\n")
+        self.assertEqual(self.buffer.text(), "100%\ndone\n")
+
+    def test_characters_split_between_reads(self):
+        euro = "€".encode()
+        self.write(euro[:1], euro[1:] + b"\xff")
+        with mock.patch.object(executor, "OUTPUT_ENCODING", "utf-8"):
+            self.assertEqual(self.buffer.text(), "€\ufffd")
 
 
 class TruncateTest(unittest.TestCase):

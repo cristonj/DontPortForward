@@ -9,7 +9,6 @@ import firebase_admin
 from firebase_admin import credentials, firestore
 
 from dpf import __version__, settings
-from dpf.api import serve
 from dpf.device import Device
 
 # google-crc32c has no C extension on some platforms. The Python version is fine.
@@ -34,12 +33,17 @@ def connect() -> firestore.client:
 
 def main() -> None:
     loaded = settings.load_environment()
+    settings.protect_secrets()
     print(f"DontPortForward agent {__version__} (settings from {loaded or 'the environment'})")
     device = Device(settings.device_id(), connect())
     for name in ("SIGTERM", "SIGINT"):
         # Leave the signal handler quickly. Stopping commands takes a few seconds.
         signal.signal(getattr(signal, name), lambda *_: threading.Thread(target=device.shutdown).start())
-    threading.Thread(target=serve, name="api", daemon=True).start()
+    if settings.api_enabled():
+        # Imported here because FastAPI takes more time and memory than the rest of the agent.
+        from dpf import api
+
+        threading.Thread(target=api.start, name="api-start", daemon=True).start()
     device.run()
     # Shutdown exits the process once every command has stopped.
     threading.Event().wait(30)

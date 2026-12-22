@@ -47,6 +47,29 @@ def allowed_emails() -> list[str]:
     return [e.strip() for e in os.getenv("ALLOWED_EMAILS", "").split(",") if e.strip()]
 
 
+def api_enabled() -> bool:
+    return bool(os.getenv("DPF_API_HOST") or os.getenv("DPF_API_PORT"))
+
+
+def protect_secrets() -> None:
+    """Keep other accounts on this device from reading keys stored in the project."""
+    if os.name == "nt":
+        return
+    paths = [AGENT_DIR / "serviceAccountKey.json", ROOT_DIR / "web" / ".env.local", ROOT_DIR / "web" / ".env"]
+    key = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+    if key and ROOT_DIR in Path(key).resolve().parents:
+        paths.append(Path(key))
+    for path in paths:
+        try:
+            if path.stat().st_mode & 0o077:
+                path.chmod(0o600)
+                print(f"Made {path.name} readable by this account only.")
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            print(f"Could not protect {path.name}: {e}")
+
+
 def api_address() -> tuple[str, int]:
     return os.getenv("DPF_API_HOST") or "127.0.0.1", int(os.getenv("DPF_API_PORT") or 8000)
 

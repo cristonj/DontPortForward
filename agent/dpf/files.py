@@ -14,8 +14,9 @@ from firebase_admin import storage
 from .retry import with_retry
 from .settings import SHARED_DIR, SYNC_DIR
 
-SYNC_INTERVAL_S = 10
-MAX_BACKOFF_S = 300
+# The console says when it changes a file. This finds files that arrived another way.
+SYNC_INTERVAL_S = 5 * 60
+RETRY_S = 10
 
 
 class FileSyncer(threading.Thread):
@@ -33,17 +34,24 @@ class FileSyncer(threading.Thread):
         self.manifest = state / "files.json"
         self.first_pass = threading.Event()
         self._stop_event = threading.Event()
+        self._wake = threading.Event()
         self.local.mkdir(parents=True, exist_ok=True)
         self.state.mkdir(parents=True, exist_ok=True)
         self._tracked = self._load_manifest()
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._wake.set()
+
+    def sync_soon(self) -> None:
+        self._wake.set()
 
     def run(self) -> None:
         bucket = storage.bucket()
         failures = 0
         while not self._stop_event.is_set():
+            # Cleared before listing, so a change during a pass causes another one.
+            self._wake.clear()
             blobs = with_retry(
                 lambda: list(bucket.list_blobs(prefix=self.prefix)),
                 max_retries=3,
@@ -56,7 +64,7 @@ class FileSyncer(threading.Thread):
                 failures += 1
                 if failures == 1 or failures % 10 == 0:
                     print(f"File sync: network unavailable (failure #{failures}), will retry.")
-                self._stop_event.wait(min(MAX_BACKOFF_S, SYNC_INTERVAL_S * 2 ** min(failures, 5)))
+                self._wake.wait(min(SYNC_INTERVAL_S, RETRY_S * 2 ** min(failures, 5)))
                 continue
             if failures:
                 print("File sync: network restored.")
@@ -66,7 +74,7 @@ class FileSyncer(threading.Thread):
             except Exception as e:
                 print(f"File sync error: {type(e).__name__}: {e}")
             self.first_pass.set()
-            self._stop_event.wait(SYNC_INTERVAL_S)
+            self._wake.wait(SYNC_INTERVAL_S)
 
     def sync(self, blobs: Iterable[Any]) -> None:
         remote = {}

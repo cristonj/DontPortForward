@@ -91,6 +91,22 @@ class FileSyncTest(unittest.TestCase):
         self.assertEqual(target.read_bytes(), b"new")
         self.assertEqual(target.stat().st_mode & 0o777, 0o755)
 
+    def test_change_during_a_pass_causes_another(self):
+        passes = []
+
+        def list_blobs(prefix):
+            passes.append(prefix)
+            if len(passes) == 1:
+                self.syncer.sync_soon()
+            else:
+                self.syncer.stop()
+            return []
+
+        with mock.patch("dpf.files.storage.bucket", return_value=mock.Mock(list_blobs=list_blobs)):
+            self.syncer.start()
+            self.syncer.join(10)
+        self.assertEqual(len(passes), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

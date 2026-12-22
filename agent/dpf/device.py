@@ -21,7 +21,10 @@ from .files import FileSyncer
 from .retry import LONG_MAX_DELAY, LONG_MAX_RETRIES, NETWORK_EXCEPTIONS, with_retry
 
 HEARTBEAT_RETRY_S = 10
-LISTENER_STALE_S = 5 * 60
+# Each heartbeat comes back through the device listener. When it does not, the connection
+# is dead even though gRPC may not have noticed.
+ECHO_GRACE_S = 45
+RENEW_LISTENER_S = 10 * 60
 REMEMBERED_COMMANDS = 500
 
 
@@ -60,6 +63,8 @@ class Device:
         self._commands_watch: Any = None
         self._device_watch: Any = None
         self._last_event = time.monotonic()
+        self._renewed = 0.0
+        self._files_changed: Any = None
 
     # Lifecycle
 
@@ -95,7 +100,7 @@ class Device:
             if self._stopping.is_set():
                 return
             self._stopping.set()
-            running = list(self.active.values())
+            running = [executor for executor in self.active.values() if executor.is_alive()]
         print(f"Stopping agent and {len(running)} command(s)...")
         self.syncer.stop()
         for executor in running:
@@ -162,8 +167,14 @@ class Device:
             print(f"Settings will not update live: {type(e).__name__}: {e}")
 
     def _on_device(self, docs: Any, _changes: Any, _read_time: Any) -> None:
+        self._last_event = time.monotonic()
         for doc in docs:
-            changed = self.config.update(doc.to_dict())
+            data = doc.to_dict() or {}
+            files_changed = data.get("files_changed_at")
+            if files_changed != self._files_changed:
+                self._files_changed = files_changed
+                self.syncer.sync_soon()
+            changed = self.config.update(data)
             if changed:
                 print("Settings changed: " + ", ".join(f"{k}={v}" for k, v in changed.items()))
 
@@ -175,7 +186,7 @@ class Device:
                 if failures:
                     print("Heartbeat: network restored.")
                 failures = 0
-                self._stopping.wait(self.config.polling_rate)
+                self._stopping.wait(self.config.heartbeat_interval)
             else:
                 failures += 1
                 if failures == 1 or failures % 5 == 0:
@@ -245,7 +256,7 @@ class Device:
         return not self._stopping.is_set()
 
     def _watch_commands(self) -> None:
-        self._last_event = time.monotonic()
+        self._renewed = time.monotonic()
         try:
             self._commands_watch = self._with_status("pending").on_snapshot(self._on_commands)
         except Exception as e:
@@ -260,14 +271,17 @@ class Device:
                 self.start_command(change.document.id, change.document.to_dict())
 
     def _check_listener(self) -> None:
-        """gRPC streams can die silently, so renew quiet ones and poll in between."""
-        if self._commands_watch is None or time.monotonic() - self._last_event > LISTENER_STALE_S:
-            if self._commands_watch is not None:
-                try:
-                    self._commands_watch.unsubscribe()
-                except Exception as e:
-                    print(f"Could not close the old listener: {type(e).__name__}: {e}")
-            self._watch_commands()
+        """Replace listeners that have gone quiet, and look for commands they missed."""
+        now = time.monotonic()
+        quiet = now - self._last_event > self.config.heartbeat_interval + ECHO_GRACE_S
+        watch = self._commands_watch
+        if watch is not None and watch.is_active and not quiet and now - self._renewed < RENEW_LISTENER_S:
+            return
+        if quiet or not getattr(self._device_watch, "is_active", False):
+            self._close(self._device_watch)
+            self._watch_config()
+        self._close(watch)
+        self._watch_commands()
 
         docs = with_retry(
             lambda: list(self._with_status("pending").get()),
@@ -279,6 +293,14 @@ class Device:
         )
         for doc in docs or []:
             self.start_command(doc.id, doc.to_dict())
+
+    @staticmethod
+    def _close(watch: Any) -> None:
+        if watch is not None:
+            try:
+                watch.unsubscribe()
+            except Exception as e:
+                print(f"Could not close the old listener: {type(e).__name__}: {e}")
 
     def start_command(self, cmd_id: str, data: dict[str, Any]) -> bool:
         """Start a command once, however many times the queue reports it.

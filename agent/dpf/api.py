@@ -1,17 +1,20 @@
 """HTTP API for programs on the device. The console reaches it through "api" commands.
 
-It runs commands without a login, so it listens on this device only.
+It runs commands without a login, so it listens on this device only, and only after
+DPF_API_PORT or DPF_API_HOST is set or the console sends an "api" command.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess
+import threading
+import time
 from typing import Any, Optional
 
 import psutil
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -28,7 +31,40 @@ app = FastAPI(
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
 
-def serve() -> None:
+_server: Optional[uvicorn.Server] = None
+_starting = threading.Lock()
+
+
+@app.middleware("http")
+async def refuse_websites(request: Request, call_next: Any) -> Any:
+    """Browsers name the website that sends a request. Programs on this device do not."""
+    if "origin" in request.headers or request.headers.get("sec-fetch-site", "none") != "none":
+        return JSONResponse({"detail": "Websites cannot use this API."}, status_code=403)
+    return await call_next(request)
+
+
+def ensure_running(timeout: float = 15) -> str:
+    """Start the API if needed and return its address."""
+    start()
+    deadline = time.monotonic() + timeout
+    while not (_server and _server.started):
+        if time.monotonic() > deadline:
+            raise RuntimeError("The local API did not start.")
+        time.sleep(0.05)
+    return f"http://127.0.0.1:{settings.api_address()[1]}"
+
+
+def start() -> None:
+    global _server
+    with _starting:
+        if _server:
+            return
+        host, port = settings.api_address()
+        _server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="error"))
+        threading.Thread(target=_serve, args=(_server,), name="api", daemon=True).start()
+
+
+def _serve(server: uvicorn.Server) -> None:
     host, port = settings.api_address()
     if host in LOCAL_HOSTS:
         # A website can point its own domain at 127.0.0.1. Refuse requests that name another host.
@@ -36,7 +72,7 @@ def serve() -> None:
     else:
         print(f"Warning: the local API runs commands without a login, and {host} exposes it to the network.")
     try:
-        uvicorn.run(app, host=host, port=port, log_level="error")
+        server.run()
     except (Exception, SystemExit) as e:
         print(f"Local API is not available on {host}:{port}: {type(e).__name__} {e}")
 

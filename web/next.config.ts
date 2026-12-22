@@ -1,15 +1,18 @@
 import type { NextConfig } from "next";
+
 const nextConfig: NextConfig = {
-  env: {
-    ALLOWED_EMAILS: process.env.ALLOWED_EMAILS,
-  },
-  images: {
-    remotePatterns: [
+  poweredByHeader: false,
+  async headers() {
+    return [
       {
-        protocol: "https",
-        hostname: "lh3.googleusercontent.com",
+        source: "/:path*",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        ],
       },
-    ],
+    ];
   },
 };
 

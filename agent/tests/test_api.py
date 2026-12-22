@@ -2,8 +2,6 @@ import http.client
 import json
 import os
 import socket
-import threading
-import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,20 +17,14 @@ class ApiTest(unittest.TestCase):
             s.bind(("127.0.0.1", 0))
             cls.port = s.getsockname()[1]
         with mock.patch.dict(os.environ, {"DPF_API_PORT": str(cls.port)}):
-            threading.Thread(target=api.serve, daemon=True).start()
-            for _ in range(200):
-                try:
-                    cls.call("GET", "/health")
-                    return
-                except OSError:
-                    time.sleep(0.05)
-        raise AssertionError("The API did not start")
+            api.ensure_running()
+            api.ensure_running()  # A second request must not start a second server.
 
     @classmethod
-    def call(cls, method, path, body=None, host="127.0.0.1"):
+    def call(cls, method, path, body=None, host="127.0.0.1", **headers):
         connection = http.client.HTTPConnection("127.0.0.1", cls.port, timeout=10)
         try:
-            headers = {"Host": host, "Content-Type": "application/json"}
+            headers = {"Host": host, "Content-Type": "application/json", **headers}
             connection.request(method, path, json.dumps(body) if body else None, headers)
             response = connection.getresponse()
             text = response.read()
@@ -45,6 +37,10 @@ class ApiTest(unittest.TestCase):
 
     def test_rejects_other_host_names(self):
         self.assertEqual(self.call("GET", "/health", host="evil.example")[0], 400)
+
+    def test_rejects_websites(self):
+        self.assertEqual(self.call("GET", "/health", Origin="https://evil.example")[0], 403)
+        self.assertEqual(self.call("GET", "/health", **{"Sec-Fetch-Site": "cross-site"})[0], 403)
 
     def test_listens_on_this_device_only(self):
         address = socket.gethostbyname(socket.gethostname())

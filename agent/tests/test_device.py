@@ -120,6 +120,35 @@ class DeviceTest(unittest.TestCase):
         self.device._save_unsaved()
         self.assertEqual(ref.data["status"], "completed")
 
+    def test_healthy_listeners_need_no_polling(self):
+        self.db.listeners_work = True
+        self.device._watch_config()
+        self.device.step()
+        self.device.step()
+        before = self.db.requests
+        for _ in range(10):
+            self.device.step()
+        self.assertEqual(self.db.requests, before)
+
+    def test_quiet_listeners_are_replaced(self):
+        self.db.listeners_work = True
+        self.device._watch_config()
+        self.device.step()
+        self.device._last_event -= 3600
+        ref = self.commands.document("missed")
+        ref.set({"status": "pending", "command": self.appending_command()})
+        self.device.step()
+        ref.wait_for(lambda d: d["status"] == "completed")
+        self.assertEqual(len(self.device.ref.watchers), 1)
+
+    def test_changed_files_sync_at_once(self):
+        self.device.ref.set({})
+        self.device._watch_config()
+        self.device.syncer.sync_soon.assert_not_called()
+        self.device.ref.update({"files_changed_at": 1})
+        self.device.ref.update({"polling_rate": 7})
+        self.device.syncer.sync_soon.assert_called_once()
+
     def test_shutdown_stops_running_commands_before_exit(self):
         self.device.step()
         script = self.shared / "forever.py"

@@ -58,7 +58,8 @@ class Document:
 
     def on_snapshot(self, callback: Any) -> Any:
         self.watchers.append(callback)
-        return SimpleNamespace(unsubscribe=lambda: self.watchers.remove(callback))
+        callback([Snapshot(self)], [], None)
+        return SimpleNamespace(is_active=True, unsubscribe=lambda: self.watchers.remove(callback))
 
     def wait_for(self, check: Any, timeout: float = 10) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
@@ -81,9 +82,9 @@ class Query:
         return [Snapshot(d) for d in self.collection.docs.values() if d.data and d.data["status"] == self.status]
 
     def on_snapshot(self, _callback: Any) -> Any:
-        """Never fires, so tests exercise the polling fallback."""
+        """Never fires, so commands arrive by polling."""
         self.collection.db.request()
-        return SimpleNamespace(unsubscribe=lambda: None)
+        return SimpleNamespace(is_active=self.collection.db.listeners_work, unsubscribe=lambda: None)
 
 
 class Collection:
@@ -102,8 +103,11 @@ class FakeFirestore:
     def __init__(self) -> None:
         self._collections: dict[str, Collection] = {}
         self.offline = threading.Event()
+        self.listeners_work = False
+        self.requests = 0
 
     def request(self) -> None:
+        self.requests += 1
         if self.offline.is_set():
             raise ConnectionError("offline")
 
