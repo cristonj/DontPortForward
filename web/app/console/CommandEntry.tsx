@@ -9,6 +9,8 @@ import { useAttempt, useToast } from "../ui/toast";
 import { useBackend, useNow } from "./hooks";
 
 const CLIPPED_LINES = 16;
+// Enough for the clipped view at a comfortable line length.
+const CLIPPED_CHARS = 4_000;
 const FASTEST_REFRESH_MS = 2_000;
 const SLOWEST_REFRESH_MS = 15_000;
 
@@ -27,12 +29,13 @@ export const CommandEntry = memo(function CommandEntry({ deviceId, command, onRu
   const attempt = useAttempt();
   const toast = useToast();
   const [isOpen, setIsOpen] = useState(!isPinned);
+  const [showsAll, setShowsAll] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const active = isActive(command);
   const isShell = command.type === "shell";
   const name = command.type === "restart" || command.type === "reboot" ? NAMES[command.type] : command.command;
 
-  useLiveOutput(deviceId, command, isOpen && isShell && command.status === "processing");
+  useLiveOutput(deviceId, command, isOpen && isShell && command.status === "processing", showsAll);
 
   const copy = (text: string) =>
     attempt(async () => {
@@ -67,12 +70,14 @@ export const CommandEntry = memo(function CommandEntry({ deviceId, command, onRu
               size={16}
               className={`mt-0.5 text-faint transition-transform ${isOpen ? "" : "-rotate-90"}`}
             />
-            <span className="min-w-0 wrap-break-word whitespace-pre-wrap">{name}</span>
+            <span className={`min-w-0 ${isOpen ? "wrap-break-word whitespace-pre-wrap" : "truncate"}`}>
+              {isOpen ? name : name.replace(/\S*shared\/(?=\S)/, "")}
+            </span>
           </button>
         ) : (
           <div className="flex min-w-0 flex-1 gap-2.5 py-2 font-mono text-sm leading-5">{title}</div>
         )}
-        <div className="flex shrink-0 items-center gap-1">
+        <div className={`flex shrink-0 items-center gap-1 ${isPinned ? "" : "-mr-2"}`}>
           <State command={command} />
           {active && isShell && (
             <Button icon="Stop" onClick={stop} disabled={isStopping} aria-label="Stop" className="ml-1.5 h-8 px-2.5">
@@ -106,7 +111,11 @@ export const CommandEntry = memo(function CommandEntry({ deviceId, command, onRu
           />
         </div>
       </div>
-      {isOpen && <Output command={command} />}
+      {isOpen && (
+        <div className={isPinned ? "pl-1.5" : ""}>
+          <Output command={command} showsAll={showsAll} onToggle={() => setShowsAll(!showsAll)} />
+        </div>
+      )}
     </li>
   );
 });
@@ -138,8 +147,13 @@ function State({ command }: { command: Command }) {
   );
 }
 
-function Output({ command }: { command: Command }) {
-  const [showsAll, setShowsAll] = useState(false);
+interface OutputProps {
+  command: Command;
+  showsAll: boolean;
+  onToggle: () => void;
+}
+
+function Output({ command, showsAll, onToggle }: OutputProps) {
   const output = useMemo(() => lines(command.output), [command.output]);
   const error = useMemo(() => lines(command.error), [command.error]);
   const total = output.length + error.length;
@@ -153,13 +167,13 @@ function Output({ command }: { command: Command }) {
   const hidden = showsAll ? 0 : Math.max(0, total - CLIPPED_LINES);
   return (
     <div className="pb-2 pl-5 font-mono text-[13px] leading-5 wrap-anywhere whitespace-pre-wrap">
-      {total > CLIPPED_LINES && (
+      {(total > CLIPPED_LINES || output[0] === "... (truncated)") && (
         <button
           type="button"
-          onClick={() => setShowsAll(!showsAll)}
+          onClick={onToggle}
           className="mb-1 rounded font-sans text-xs font-medium text-accent hover:underline"
         >
-          {showsAll ? "Show less" : `Show ${hidden} more ${hidden === 1 ? "line" : "lines"}`}
+          {showsAll ? "Show less" : "Show all output"}
         </button>
       )}
       <div className="text-muted">{output.slice(hidden).join("\n")}</div>
@@ -174,7 +188,7 @@ function lines(text: string): string[] {
 }
 
 /** Agents send output on request, so ask while someone is looking. Slow down when nothing changes. */
-function useLiveOutput(deviceId: string, command: Command, isLive: boolean) {
+function useLiveOutput(deviceId: string, command: Command, isLive: boolean, wantsAll: boolean) {
   const backend = useBackend();
   const lineCount = useRef(command.outputLines);
   useEffect(() => {
@@ -190,13 +204,13 @@ function useLiveOutput(deviceId: string, command: Command, isLive: boolean) {
     const refresh = () => {
       if (document.visibilityState === "visible") {
         // A missed refresh is not worth a message. The next one will do.
-        backend.requestOutput(deviceId, id).catch(() => {});
+        backend.requestOutput(deviceId, id, wantsAll ? undefined : CLIPPED_CHARS).catch(() => {});
         delay = lineCount.current === seen ? Math.min(delay * 1.5, SLOWEST_REFRESH_MS) : FASTEST_REFRESH_MS;
         seen = lineCount.current;
       }
       timer = setTimeout(refresh, delay);
     };
-    timer = setTimeout(refresh, 600);
+    timer = setTimeout(refresh, wantsAll ? 0 : 600);
     return () => clearTimeout(timer);
-  }, [backend, deviceId, id, isLive]);
+  }, [backend, deviceId, id, isLive, wantsAll]);
 }

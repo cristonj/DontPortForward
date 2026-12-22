@@ -142,7 +142,11 @@ interface DialogProps {
 export function Dialog({ title, onClose, children, className = "w-md" }: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => dialog.current?.showModal(), []);
+  useEffect(() => {
+    dialog.current?.showModal();
+    // showModal focuses the first control, which is not always the one to type in.
+    dialog.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+  }, []);
   return (
     <dialog
       ref={dialog}

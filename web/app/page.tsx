@@ -1,13 +1,15 @@
 "use client";
 
 import { type User, GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut } from "firebase/auth";
+import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
-import { createFirebaseBackend } from "@/lib/backend/firebase";
-import { auth, isConfigured } from "@/lib/firebase";
+import { useEffect, useState } from "react";
+import { auth, isConfigured } from "@/lib/firebase/app";
 import { errorMessage } from "@/lib/format";
-import { App } from "./console/App";
 import { useAttempt } from "./ui/toast";
+
+// Most of the code. Someone who is not signed in does not need it.
+const SignedIn = dynamic(() => import("./SignedIn"), { loading: () => <Welcome isLoading /> });
 
 const REPOSITORY = "https://github.com/cristonj/DontPortForward";
 
@@ -23,12 +25,10 @@ export default function Home() {
   }, []);
 
   const email = user?.email;
-  const backend = useMemo(() => (email ? createFirebaseBackend(email) : null), [email]);
-
-  if (user && email && backend) {
+  if (user && email) {
     return (
-      <App
-        backend={backend}
+      <SignedIn
+        key={user.uid}
         account={{ id: user.uid, name: user.displayName ?? "", email }}
         onExit={() => attempt(() => signOut(auth()))}
       />

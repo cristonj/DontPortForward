@@ -1,6 +1,5 @@
 import { getApp, getApps, initializeApp } from "firebase/app";
 import { getAuth } from "firebase/auth";
-import { getFirestore } from "firebase/firestore";
 
 // These values identify the project and are safe to publish. Security rules control access.
 const config = {
@@ -15,7 +14,6 @@ const config = {
 export const isConfigured = Boolean(config.apiKey && config.projectId);
 
 export const app = getApps().length ? getApp() : initializeApp(config);
-export const db = getFirestore(app);
 
 /** Called in the browser only: without an API key it throws, and builds run without one. */
 export const auth = () => getAuth(app);

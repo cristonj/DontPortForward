@@ -18,18 +18,21 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
-import { deleteObject, getDownloadURL, getMetadata, getStorage, listAll, ref as storageRef, uploadBytes } from "firebase/storage";
-import { app, db } from "../firebase";
+import { deleteObject, getDownloadURL, getMetadata, listAll, ref as storageRef, uploadBytes } from "firebase/storage";
+import { db, storage } from "../firebase/data";
 import type { Backend, Command, Device } from "../types";
 
-const HISTORY_LIMIT = 50;
 const OUTPUT_WINDOW_S = 3600;
 const MAX_BATCH = 500;
 
 const millis = (value: unknown) => (value instanceof Timestamp ? value.toMillis() : null);
 const commands = (deviceId: string) => collection(db, "devices", deviceId, "commands");
 const command = (deviceId: string, id: string) => doc(db, "devices", deviceId, "commands", id);
-const file = (deviceId: string, name = "") => storageRef(getStorage(app), `agents/${deviceId}/shared/${name}`);
+const file = (deviceId: string, name = "") => storageRef(storage(), `agents/${deviceId}/shared/${name}`);
+
+/** The device checks its files rarely, so tell it when to look. */
+const filesChanged = (deviceId: string) =>
+  updateDoc(doc(db, "devices", deviceId), { files_changed_at: serverTimestamp() });
 
 function toCommand(snapshot: QueryDocumentSnapshot<DocumentData>): Command {
   // Show a new command at once, before the server has set its time.
@@ -64,7 +67,7 @@ export function createFirebaseBackend(email: string): Backend {
         onError,
       ),
 
-    watchCommands(deviceId, onChange, onError) {
+    watchCommands(deviceId, count, onChange, onError) {
       // Something started days ago can be older than the recent history, so watch it separately.
       const lists: { recent?: Command[]; active?: Command[] } = {};
       const watch = (key: keyof typeof lists, commandQuery: Query) =>
@@ -80,7 +83,7 @@ export function createFirebaseBackend(email: string): Backend {
           onError,
         );
       const stops = [
-        watch("recent", query(commands(deviceId), orderBy("created_at"), limitToLast(HISTORY_LIMIT))),
+        watch("recent", query(commands(deviceId), orderBy("created_at"), limitToLast(count))),
         watch("active", query(commands(deviceId), where("status", "in", ["pending", "processing"]))),
       ];
       return () => stops.forEach((stop) => stop());
@@ -92,9 +95,13 @@ export function createFirebaseBackend(email: string): Backend {
 
     cancel: (deviceId, id) => updateDoc(command(deviceId, id), { kill_signal: true }),
 
-    requestOutput: (deviceId, id) =>
+    requestOutput: (deviceId, id, maxChars) =>
       updateDoc(command(deviceId, id), {
-        output_request: { seconds: OUTPUT_WINDOW_S, request_id: crypto.randomUUID() },
+        output_request: {
+          seconds: OUTPUT_WINDOW_S,
+          request_id: crypto.randomUUID(),
+          ...(maxChars && { max_chars: maxChars }),
+        },
       }),
 
     deleteCommand: (deviceId, id) => deleteDoc(command(deviceId, id)),
@@ -135,9 +142,13 @@ export function createFirebaseBackend(email: string): Backend {
 
     async writeFile(deviceId, name, content) {
       await uploadBytes(file(deviceId, name), content);
+      await filesChanged(deviceId);
     },
 
-    deleteFile: (deviceId, name) => deleteObject(file(deviceId, name)),
+    async deleteFile(deviceId, name) {
+      await deleteObject(file(deviceId, name));
+      await filesChanged(deviceId);
+    },
     fileUrl: (deviceId, name) => getDownloadURL(file(deviceId, name)),
   };
 }

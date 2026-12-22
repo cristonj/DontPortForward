@@ -53,17 +53,18 @@ export function useDevices(): Loaded<Device[]> {
 }
 
 /** Remount with a key when the device changes. */
-export function useCommands(deviceId: string): Loaded<Command[]> {
+export function useCommands(deviceId: string, count: number): Loaded<Command[]> {
   const backend = useBackend();
   const [state, setState] = useState<Loaded<Command[]>>({ data: null, error: null });
   useEffect(
     () =>
       backend.watchCommands(
         deviceId,
+        count,
         (data) => setState({ data, error: null }),
         (error) => setState((old) => ({ ...old, error })),
       ),
-    [backend, deviceId],
+    [backend, deviceId, count],
   );
   return state;
 }

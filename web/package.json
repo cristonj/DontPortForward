@@ -9,7 +9,8 @@
     "lint": "eslint",
     "generate-icons": "node scripts/generate-icons.js",
     "typecheck": "next typegen && tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:rules": "npx --yes firebase-tools@15 --config ../firebase.json --project demo-dpf emulators:exec --only firestore,storage \"vitest run\""
   },
   "dependencies": {
     "firebase": "^13.5.1",
@@ -18,6 +19,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^22.20.8",
     "@types/react": "^19",

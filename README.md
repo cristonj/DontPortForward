@@ -1,78 +1,74 @@
+<div align="center">
+
+<img src="web/public/logo.svg" alt="" width="80">
+
 # DontPortForward
 
-## Remote device management using Google Firebase as a relay. **No port forwarding required**.
-*  This project is solving a simple problem: how do I make a **universal tool** to allow **authenticated** remote access from a webapp?
-*  By "universal" I mean a tool that will work on **any computer on any network** and allow access to it from any computer on any other network.
-*  By "authenticated" I mean a controlled list of authorized google accounts.
-*  My initial usecase was for a raspberry pi at a remote cabin. The internet there is a T-Mobile hotspot; it cannot be port forwarded.
-*  If you "self host" this project (not really self hosting, google handles the "relay server" for you), you can expect **usage costs on the order of cents per month** with moderate usage. 
-*  Very affordable for **multiple devices 24/7** remote setup.
+**Run commands on your own computers from any browser, with no open ports.**
 
-### The system consists of 4 main components:
-*  **Wrapper**: This python script pulls changes from github to keep the agent up to date. It also helps with platform compatibility, and is where the sleep timeout and automatic system reboot interval are set.
-*  **Agent**: Runs on the target device (Linux, Windows, macOS). Polls Firestore for commands to run, hosts the API, pushes status, and syncs files from github/shared files.
-*  **Web Console**: Next.js app to view devices, send commands, and manage files. I use netlify to host it. The instructions assume you know how to host a nextjs app.
-*  **Google Firebase**: This is our database, storage and authentication provider it also functions as the secure bridge between the agent and the webapp.
+Built for a Raspberry Pi in a cabin whose hotspot cannot forward ports. Works on Linux, macOS and Windows.
 
-### Command execution follows this flow: 
-*  Authenticated user sends console command from webapp.
-*  Firestore holds it in a "Pending Commands" DB collection.
-*  Every 60 seconds (adjustable, and this is quicker while "awake") the agent looks for new commands from the DB.
-*  If there is a new command the agent runs it and if console output is requested uploads the most recent console output to firestore.
-*  Webapp displays the command output.
+**[Try the demo](https://dontportforward.netlify.app/demo)** · [Set it up](docs/setup.md) · [Security](docs/security.md) · [Contributing](CONTRIBUTING.md)
 
-### Initial Setup Instructions
-    
-1.  Fork this repo and clone on the device you want to remote control.
-2.  Create a Firebase project. If you expect to use this a lot, enable the "Blaze" plan; It does take a card, but the free usage is generous and past that 100,000 reads is 3 cents.    
-4.  Enable **Firestore Database** and **Storage**.
-5.  Enable **Authentication** and add the **Google** provider.
-6.  Copy `firestore.rules` content to Firestore Rules in Firebase Console.
-7.  Copy `storage.rules` content to Storage Rules in Firebase Console.
-8.  Generate a Service Account Key (for the agent) and save as `agent/serviceAccountKey.json`.
-9.  Create a web app in Firebase project settings and get the config keys.
-10.  Create a `web/.env.local` containing your Firebase config keys:
-    ```env
-    NEXT_PUBLIC_FIREBASE_API_KEY=...
-    NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=...
-    NEXT_PUBLIC_FIREBASE_PROJECT_ID=...
-    NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=...
-    NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=...
-    NEXT_PUBLIC_FIREBASE_APP_ID=...
-    ALLOWED_EMAILS=... This is the comma separated list of emails allowed to access the webapp. This can be different than the list of emails allowed to access the agent.
-    ```
-11. Now upload that `.env.local` content to netlify or whatever hosting provider you are using.
-12. Now we use that same `web/.env.local` file we just created for the agent's config (these are the required values for just the agent):
-    ```env
-    NEXT_PUBLIC_FIREBASE_PROJECT_ID=...
-    NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=...
-    ALLOWED_EMAILS=... The comma separated list of emails allowed to access this agent.
-    DEVICE_ID=... This value is optional and sets the name for this agent that will be displayed in the device list.
-    ```
-13. Navigate to `agent/`.
-14. Install dependencies: (You should already have a recent version of python installed.)
-    ```bash
-    pip install -r requirements.txt
-    ```
-15. ***WAIT!*** The script is **by default** set to **automatically reboot** the machine if uptime is >24 hours, **if you run the launcher without changing this setting it may cause your machine to immediately reboot**.
-*   You can adjust this interval in `wrapper/launcher.py`
-*   **For a long term deployment, configure `wrapper/launcher.py` to run after reboot, when internet access is available.**
-        Search the web or ask AI for information on how to do this in your environment.
-15. Run the agent:
-    ```bash
-    python ../wrapper/launcher.py
-    ```
+![The console with a script that keeps running, recent commands and their output](docs/images/console.png)
 
-## Usage
-*   Log in to the web console with the google account you included in `ALLOWED_EMAILS`.
-*   Select a device from the sidebar.
-*   **Terminal**: Run shell commands on the agent, recieve output. 
-*   **Files**: Upload/Download/Edit/Run files in the shared folder.
-*   **API**: Explore the endpoints you can access from the agent.
-*   **Info**: View system stats (CPU, RAM, Git status).
+</div>
 
-## Adding additional agents
-*   Follow the `Initial Setup Instructions` starting at **step 9** and skipping **step 10**.
+## How it works
+
+```mermaid
+flowchart LR
+  browser["Browser<br>Web console"] <--> firebase["Your Firebase project<br>Firestore and Storage"]
+  firebase <--> agent["Your device<br>Agent"]
+```
+
+Both sides only make outgoing connections, so the device needs no public address, open port or VPN. You own the Firebase project in the middle. The console adds a command to a queue in Firestore, the agent runs it and writes the result back.
+
+## Highlights
+
+**Answers quickly.** A short command takes about 0.2 seconds on a Raspberry Pi, plus your connection to Firebase.
+
+**Built for bad internet.** Commands keep running when the connection drops, and their results are sent when it returns. Output of a running command stays on the device until someone looks at it.
+
+**Scripts that stay up.** Pick a startup file and it runs whenever the device does. Stopping it also stops everything it started.
+
+**Files.** Drop scripts into the browser, edit them there and run them with one click. They appear in `shared/` on the device within seconds.
+
+**Updates itself, and undoes bad updates.** Push to your fork and each device pulls the change. If the new agent will not start, the device goes back to the last one that did.
+
+**Works on a phone.** Install the console to your home screen. It suggests commands you have used before, so you type less.
+
+<table>
+<tr>
+<td width="68%"><img src="docs/images/files.png" alt="Files with buttons to run them"></td>
+<td><img src="docs/images/phone.png" alt="The console on a phone"></td>
+</tr>
+</table>
+
+## Get started
+
+You need a Google account, a device with Python 3.9 or newer and Git, and somewhere to host a Next.js site. Netlify works without changes.
+
+1. Fork this repository.
+2. Create a Firebase project and publish the rules.
+3. Host the console.
+4. Start the agent on each device.
+
+**[The setup guide](docs/setup.md)** covers each step. Light use fits in Firebase's free quota, except that new projects need a billing account for Storage.
+
+## Documentation
+
+| | |
+| --- | --- |
+| [Setup](docs/setup.md) | Firebase, the console, the agent, starting at boot and every setting |
+| [Security](docs/security.md) | Who can do what, and what to protect |
+| [Protocol](docs/protocol.md) | Control a device from your own app |
+| [Development](docs/development.md) | Running, testing and finding your way around the code |
 
 ## Contributing
-I would love any feature suggestions or feedback, however minimal or edge case. Make a github issue, or submit a pull request yourself to improve the app for all.
+
+Ideas and small fixes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE). Icons come from [Shared Icons](https://github.com/cristonj/shared-icons).

@@ -177,7 +177,8 @@ export function createDemoBackend(now = Date.now()): Backend {
   return {
     watchDevices: (onChange) =>
       watch(() => onChange(devices.map((d) => (d.lastSeen === now ? { ...d, lastSeen: Date.now() } : d)))),
-    watchCommands: (deviceId, onChange) => watch(() => onChange([...history[deviceId]])),
+    watchCommands: (deviceId, count, onChange) =>
+      watch(() => onChange(history[deviceId].filter((c, i, all) => isActive(c) || i >= all.length - count))),
     async send(deviceId, type, command) {
       const item = make(type, command, {
         status: "pending",

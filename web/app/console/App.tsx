@@ -12,6 +12,7 @@ import { StatusTab } from "./StatusTab";
 import { BackendContext, TABS, type Tab, useBackend, useCommands, useDevices, useLocation, useNow } from "./hooks";
 
 const DOCS = "https://github.com/cristonj/DontPortForward/blob/main/docs/setup.md";
+const HISTORY_PAGE = 20;
 const EXAMPLES = ["uptime", "df -h", "whoami"];
 const TAB_NAMES: Record<Tab, string> = { console: "Console", files: "Files", status: "Status", settings: "Settings" };
 
@@ -174,7 +175,8 @@ function DeviceView({ device, account, tab, onTab, onOpenDevices, examples }: De
   const backend = useBackend();
   const attempt = useAttempt();
   const now = useNow();
-  const commands = useCommands(device.id);
+  const [count, setCount] = useState(HISTORY_PAGE);
+  const commands = useCommands(device.id, count);
   const [question, setQuestion] = useState<Question | null>(null);
   const online = isOnline(device, now);
   const name = device.hostname ?? device.id;
@@ -279,6 +281,8 @@ function DeviceView({ device, account, tab, onTab, onOpenDevices, examples }: De
           commands={commands.data}
           error={commands.error}
           examples={examples}
+          hasMore={(commands.data?.length ?? 0) >= count}
+          onMore={() => setCount(count + 2 * HISTORY_PAGE)}
           onRun={run}
         />
       )}

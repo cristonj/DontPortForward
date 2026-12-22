@@ -1,0 +1,17 @@
+[Unit]
+Description=DontPortForward
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/DontPortForward
+ExecStart=/usr/bin/python3 /home/pi/DontPortForward/wrapper/launcher.py
+Restart=always
+RestartSec=10
+# The launcher stops the agent, which stops its commands.
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

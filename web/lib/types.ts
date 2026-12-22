@@ -60,16 +60,17 @@ type Unsubscribe = () => void;
 /** Everything the console needs from a server. The demo implements it in memory. */
 export interface Backend {
   watchDevices(onChange: (devices: Device[]) => void, onError: (error: unknown) => void): Unsubscribe;
-  /** Newest last. */
+  /** The most recent commands and everything still running. Newest last. */
   watchCommands(
     deviceId: string,
+    count: number,
     onChange: (commands: Command[]) => void,
     onError: (error: unknown) => void,
   ): Unsubscribe;
   send(deviceId: string, type: CommandType, command: string): Promise<void>;
   cancel(deviceId: string, commandId: string): Promise<void>;
   /** Ask a running command for recent output. It arrives through watchCommands. */
-  requestOutput(deviceId: string, commandId: string): Promise<void>;
+  requestOutput(deviceId: string, commandId: string, maxChars?: number): Promise<void>;
   deleteCommand(deviceId: string, commandId: string): Promise<void>;
   /** Delete every command that is not waiting or running. */
   clearHistory(deviceId: string): Promise<void>;

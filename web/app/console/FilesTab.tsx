@@ -276,7 +276,7 @@ function Editor({ files, original, initialContent, onSave, onClose }: EditorProp
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
-          autoFocus={!original}
+          data-autofocus={original ? undefined : true}
           className="field font-mono"
         />
         <textarea
@@ -286,7 +286,7 @@ function Editor({ files, original, initialContent, onSave, onClose }: EditorProp
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
-          autoFocus={Boolean(original)}
+          data-autofocus={original ? true : undefined}
           className="field h-[min(26rem,55dvh)] resize-none font-mono text-[13px]!"
         />
         <div className="mt-1 flex items-center justify-end gap-2">

@@ -16,10 +16,12 @@ interface Props {
   commands: Command[] | null;
   error: unknown;
   examples: string[];
+  hasMore: boolean;
+  onMore: () => void;
   onRun: (command: string) => Promise<boolean>;
 }
 
-export function ConsoleTab({ deviceId, accountId, commands, error, examples, onRun }: Props) {
+export function ConsoleTab({ deviceId, accountId, commands, error, examples, hasMore, onMore, onRun }: Props) {
   const now = useNow();
   const scroller = useRef<HTMLDivElement>(null);
   const followsEnd = useRef(true);
@@ -95,6 +97,15 @@ export function ConsoleTab({ deviceId, accountId, commands, error, examples, onR
               ))}
             </div>
           </Notice>
+        )}
+        {hasMore && (
+          <button
+            type="button"
+            onClick={onMore}
+            className="mx-auto mt-auto h-10 shrink-0 rounded-lg px-3 text-sm font-medium text-accent hover:underline"
+          >
+            Show earlier commands
+          </button>
         )}
         <ul className="mx-auto mt-auto w-full max-w-4xl shrink-0 divide-y divide-line py-2">
           {feed.map((command) => (
