@@ -132,18 +132,23 @@ class ProcessTree:
         except (ProcessLookupError, PermissionError):
             return False
 
+    def _gone_within(self, seconds: float) -> bool:
+        deadline = time.monotonic() + seconds
+        while True:
+            self.process.poll()  # Collect the shell so only live members keep the group.
+            if not self._signal(0):
+                return True
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.05)
+
     def stop(self, grace: float = KILL_GRACE_S) -> None:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.process.pid)], capture_output=True, check=False)
-        elif self._signal(signal.SIGTERM):
-            deadline = time.monotonic() + grace
-            while time.monotonic() < deadline:
-                self.process.poll()  # Reap the shell so only live members keep the group.
-                if not self._signal(0):
-                    break
-                time.sleep(0.05)
-            else:
-                self._signal(signal.SIGKILL)
+        elif self._signal(signal.SIGTERM) and not self._gone_within(grace):
+            self._signal(signal.SIGKILL)
+            # The next command may need the port or device that this one still holds.
+            self._gone_within(2)
         try:
             self.process.wait(timeout=grace)
         except subprocess.TimeoutExpired:
