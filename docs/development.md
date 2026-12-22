@@ -21,7 +21,7 @@ npm run test:rules   # Security rules in the Firebase emulators. Needs Java 21.
 
 ## Agent
 
-Needs Python 3.9 or newer.
+Needs Python 3.10 or newer.
 
 ```bash
 python -m venv .venv

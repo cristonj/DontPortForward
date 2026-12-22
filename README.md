@@ -47,7 +47,7 @@ Both sides only make outgoing connections, so the device needs no public address
 
 ## Get started
 
-You need a Google account, a device with Python 3.9 or newer and Git, and somewhere to host a Next.js site. Netlify works without changes.
+You need a Google account, a device with Python 3.10 or newer and Git, and somewhere to host a Next.js site. Netlify works without changes.
 
 1. Fork this repository.
 2. Create a Firebase project and publish the rules.
