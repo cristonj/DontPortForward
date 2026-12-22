@@ -1,200 +1,297 @@
+"""Keeps the agent running and up to date.
+
+This is the only part that cannot be repaired remotely, so it uses nothing but
+the standard library and git, and undoes an update whose agent will not start.
+"""
+
+from __future__ import annotations
+
+import json
 import os
-import time
+import re
+import signal
 import subprocess
 import sys
-import signal
-import datetime
+import threading
+import time
 from pathlib import Path
+from typing import Any, Optional
 
-# Configuration
-# This launcher assumes it is in the 'wrapper' directory
-# and the agent is in the 'agent' directory at the same level.
-CHECK_INTERVAL = 60  # Check for updates every 60 seconds
-REBOOT_INTERVAL = 24 * 60 * 60  # Reboot once per day (24 hours in seconds)
-# Paths relative to the project root
-AGENT_SCRIPT_PATH = os.path.join("agent", "main.py")
+ROOT = Path(__file__).resolve().parent.parent
+UPDATE_INTERVAL_S = 60
+# An agent that dies sooner than this did not really start.
+HEALTHY_AFTER_S = 60
+MAX_BACKOFF_S = 300
+FAILURES_BEFORE_ROLLBACK = 3
+# The agent needs a few seconds to stop the commands it started.
+STOP_TIMEOUT_S = 15
 
-def get_project_root():
-    """Returns the project root directory."""
-    # current file is in wrapper/, so root is one level up
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-def git_pull(root_dir):
-    """Pulls changes from git. Returns True if updates were found."""
+def log(message: str) -> None:
+    print(message, flush=True)
+
+
+def setting(name: str, root: Path = ROOT) -> str:
+    """Read a setting from the environment, else web/.env.local or web/.env."""
+    if name in os.environ:
+        return os.environ[name]
+    for file in (".env.local", ".env"):
+        try:
+            text = (root / "web" / file).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        found = re.findall(rf"^\s*(?:export\s+)?{name}\s*=\s*(.*?)\s*$", text, re.MULTILINE)
+        return found[-1].strip("'\"") if found else ""
+    return ""
+
+
+def reboot_interval(root: Path = ROOT) -> float:
+    """Seconds of uptime before a scheduled reboot, or 0 for never."""
+    value = setting("DPF_REBOOT_HOURS", root)
     try:
-        # Check if .git exists in root
-        if not os.path.exists(os.path.join(root_dir, ".git")):
-            print("Not a git repository. Skipping update check.")
-            return False
+        hours = float(value or 0)
+    except ValueError:
+        log(f"Ignoring DPF_REBOOT_HOURS={value!r}: not a number.")
+        return 0
+    # Below an hour a device could reboot faster than anyone can fix the setting.
+    return max(hours, 1) * 3600 if hours > 0 else 0
 
-        # Fetch remote
-        subprocess.run(["git", "fetch"], check=True, capture_output=True, cwd=root_dir)
-        
-        # Check status
-        status = subprocess.run(["git", "status", "-uno"], capture_output=True, text=True, cwd=root_dir).stdout
-        
-        if "Your branch is behind" in status:
-            print("Update found. Pulling...")
-            subprocess.run(["git", "pull"], check=True, cwd=root_dir)
-            return True
-        
-    except Exception as e:
-        print(f"Error checking for updates: {e}")
-    
-    return False
 
-def restart_program():
-    """Restarts the current program (launcher)."""
-    print("Restarting launcher...")
-    os.execv(sys.executable, ['python'] + sys.argv)
-
-def get_system_uptime():
-    """Gets system uptime in seconds. Returns 0 if unable to determine."""
+def uptime() -> float:
+    """Seconds since boot, or 0 if unknown."""
     try:
-        if sys.platform == "linux":
-            # Read /proc/uptime on Linux
-            with open("/proc/uptime", "r") as f:
-                uptime_seconds = float(f.read().split()[0])
-                return uptime_seconds
-        elif sys.platform == "win32":
-            # On Windows, use boot time from system
+        if sys.platform == "win32":
             import ctypes
-            lib = ctypes.windll.kernel32
-            tick_count = lib.GetTickCount64()
-            return tick_count / 1000.0  # Convert milliseconds to seconds
-        else:
-            # For other platforms, try to use uptime command
-            try:
-                result = subprocess.run(["uptime", "-s"], capture_output=True, text=True, check=True)
-                boot_time_str = result.stdout.strip()
-                boot_time = datetime.datetime.strptime(boot_time_str, "%Y-%m-%d %H:%M:%S")
-                uptime = (datetime.datetime.now() - boot_time).total_seconds()
-                return uptime
-            except:
-                return 0
+
+            ticks = ctypes.windll.kernel32.GetTickCount64
+            ticks.restype = ctypes.c_uint64
+            return ticks() / 1000
+        if sys.platform == "darwin":
+            out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True, timeout=10).stdout
+            return time.time() - int(re.search(r"sec = (\d+)", out).group(1))
+        return float(Path("/proc/uptime").read_text().split()[0])
     except Exception as e:
-        print(f"Error getting system uptime: {e}")
+        log(f"Could not read uptime: {e}")
         return 0
 
-def should_reboot():
-    """Checks if system has been up for more than 24 hours."""
-    uptime = get_system_uptime()
-    if uptime > REBOOT_INTERVAL:
-        print(f"System uptime: {uptime / 3600:.2f} hours (threshold: {REBOOT_INTERVAL / 3600} hours)")
+
+class Updater:
+    """Follows the branch this clone has checked out, by fast-forward only."""
+
+    def __init__(self, root: Path = ROOT):
+        self.root = root
+        self._last_message = ""
+        self.enabled = (root / ".git").exists()
+        if self.enabled:
+            self.state_file = root / self.git("rev-parse", "--git-path", "dpf-update.json")
+        else:
+            log("Not a git clone. Automatic updates are off.")
+
+    def git(self, *args: str, timeout: float = 30) -> str:
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        try:
+            return subprocess.run(
+                ["git", *args], cwd=self.root, env=env, capture_output=True, text=True, timeout=timeout, check=True
+            ).stdout.strip()
+        except subprocess.CalledProcessError as e:
+            raise RuntimeError(f"git {args[0]} failed: {e.stderr.strip()}") from None
+
+    def _state(self) -> dict[str, Any]:
+        try:
+            state = json.loads(self.state_file.read_text(encoding="utf-8"))
+            return state if isinstance(state, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _save(self, **state: Any) -> None:
+        partial = self.state_file.with_suffix(".part")
+        partial.write_text(json.dumps(state), encoding="utf-8")
+        os.replace(partial, self.state_file)
+
+    def _log_once(self, message: str) -> None:
+        if message != self._last_message:
+            log(message)
+        self._last_message = message
+
+    def update(self) -> bool:
+        """Pull new commits. True means the code changed."""
+        if not self.enabled:
+            return False
+        try:
+            self.git("fetch", "--quiet", timeout=300)
+            head, upstream = self.git("rev-parse", "HEAD"), self.git("rev-parse", "@{upstream}")
+            if head == upstream:
+                self._last_message = ""
+                return False
+            if self._state().get("rejected") == upstream:
+                self._log_once(f"Skipping {upstream[:7]}: its agent did not start here. Waiting for a newer commit.")
+                return False
+            if self.git("merge-base", head, upstream) != head:
+                self._log_once("This clone has its own commits. Not updating.")
+                return False
+            log(f"Updating {head[:7]} to {upstream[:7]}")
+            self.git("merge", "--ff-only", "--quiet", upstream)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            self._log_once(f"Could not update: {e}")
+            return False
+
+        # Keep the last commit that worked if another update is still on trial.
+        trial = self._state()
+        self._save(previous=trial["previous"] if "trying" in trial else head, trying=upstream)
+        try:
+            self.check_code()
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            log(str(e))
+            return not self.rollback()
         return True
-    return False
 
-def run_agent(root_dir):
-    """
-    Runs the agent script as a subprocess.
-    
-    The agent is executed from its own directory ('agent/') to ensure
-    relative paths (like serviceAccountKey.json) work correctly.
-    """
-    agent_path = os.path.join(root_dir, AGENT_SCRIPT_PATH)
-    if not os.path.exists(agent_path):
-        print(f"Error: Agent script not found at {agent_path}")
-        return None
+    def check_code(self) -> None:
+        """Catch code this Python cannot even parse before switching to it."""
+        result = subprocess.run(
+            [sys.executable, "-m", "compileall", "-q", "agent/main.py", "agent/dpf", "wrapper"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if result.returncode:
+            raise RuntimeError(f"New code does not compile: {(result.stdout + result.stderr).strip()[-500:]}")
 
-    print(f"Launching {agent_path}...")
-    agent_dir = os.path.dirname(agent_path)
-    return subprocess.Popen([sys.executable, "main.py"], cwd=agent_dir)
+    @property
+    def on_trial(self) -> bool:
+        return self.enabled and "trying" in self._state()
 
-def main():
-    root_dir = get_project_root()
-    print(f"Project root: {root_dir}")
+    def accept(self) -> None:
+        if self.on_trial:
+            log("Update is healthy.")
+            self._save()
 
-    # Graceful shutdown via SIGTERM (e.g. from systemd/service managers)
-    should_stop = False
-    def handle_sigterm(signum, frame):
-        nonlocal should_stop
-        print("Received SIGTERM, shutting down...")
-        should_stop = True
-
-    if hasattr(signal, 'SIGTERM'):
-        signal.signal(signal.SIGTERM, handle_sigterm)
-
-    agent_process = run_agent(root_dir)
-    agent_start_time = time.time()
-    last_update_check = time.time()
-    consecutive_failures = 0
-
-    while not should_stop:
+    def rollback(self) -> bool:
+        """Return to the commit before the update and remember to skip this one."""
+        state = self._state()
         try:
-            # Calculate time to next update check
-            time_since_check = time.time() - last_update_check
-            wait_time = max(1, CHECK_INTERVAL - time_since_check)
+            # --keep refuses to overwrite local edits.
+            self.git("reset", "--keep", state["previous"])
+        except (KeyError, RuntimeError, OSError, subprocess.SubprocessError) as e:
+            log(f"Could not roll back: {e}")
+            return False
+        self._save(rejected=state["trying"])
+        log(f"Rolled back to {state['previous'][:7]}.")
+        return True
 
-            if agent_process:
-                try:
-                    # efficient blocking wait: returns immediately if agent exits,
-                    # otherwise waits up to wait_time
-                    agent_process.wait(timeout=wait_time)
 
-                    # If we get here, the agent has exited
-                    print(f"Agent exited (code {agent_process.returncode}). Restarting...")
+class Launcher:
+    def __init__(self, root: Path = ROOT):
+        self.root = root
+        self.updater = Updater(root)
+        self.reboot_after = reboot_interval(root)
+        self.stopping = threading.Event()
+        self.agent: Optional[subprocess.Popen] = None
+        self.started = 0.0
+        self.failures = 0
+        self.start_at = 0.0
+        self.next_update = time.monotonic() + UPDATE_INTERVAL_S
 
-                    # Backoff on rapid failures (agent crashed within 10s of start)
-                    if time.time() - agent_start_time < 10:
-                        consecutive_failures += 1
-                        backoff = min(300, 5 * (2 ** consecutive_failures))
-                        print(f"Agent crashed quickly. Waiting {backoff}s before restart...")
-                        time.sleep(backoff)
-                    else:
-                        consecutive_failures = 0
+    def start_agent(self) -> None:
+        log("Starting agent")
+        self.agent = subprocess.Popen([sys.executable, "main.py"], cwd=self.root / "agent")
+        self.started = time.monotonic()
 
-                    agent_process = run_agent(root_dir)
-                    agent_start_time = time.time()
-                except subprocess.TimeoutExpired:
-                    # Timeout reached, meaning agent is still running.
-                    pass
-            else:
-                # No agent process (failed to start?), sleep briefly and retry
-                time.sleep(5)
-                agent_process = run_agent(root_dir)
-                agent_start_time = time.time()
-
-            # Check for updates
-            if time.time() - last_update_check > CHECK_INTERVAL:
-                last_update_check = time.time()
-
-                if git_pull(root_dir):
-                    print("Code updated. Restarting agent...")
-                    if agent_process and agent_process.poll() is None:
-                        agent_process.terminate()
-                        try:
-                            agent_process.wait(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            agent_process.kill()
-
-                    # Restart launcher to load new launcher code if changed
-                    restart_program()
-
-            # Check for system reboot
-            if should_reboot():
-                print("Scheduled reboot time. Rebooting system...")
-                if sys.platform == "win32":
-                    subprocess.run(["shutdown", "/r", "/t", "1"])
-                else:
-                    subprocess.run(["sudo", "reboot"])
-
-        except KeyboardInterrupt:
-            print("Stopping...")
-            if agent_process and agent_process.poll() is None:
-                agent_process.terminate()
-            break
-        except Exception as e:
-            print(f"Launcher error: {e}")
-            time.sleep(60)
-
-    # Clean shutdown (reached via SIGTERM)
-    if agent_process and agent_process.poll() is None:
-        print("Terminating agent process...")
-        agent_process.terminate()
+    def stop_agent(self) -> None:
+        if self.agent is None or self.agent.poll() is not None:
+            return
+        self.agent.terminate()
         try:
-            agent_process.wait(timeout=10)
+            self.agent.wait(timeout=STOP_TIMEOUT_S)
         except subprocess.TimeoutExpired:
-            agent_process.kill()
+            self.agent.kill()
+            self.agent.wait()
+
+    def restart_self(self) -> None:
+        """Replace this process, so an update to the launcher takes effect too."""
+        self.stop_agent()
+        log("Restarting launcher")
+        sys.stdout.flush()
+        args = [sys.executable, *sys.argv]
+        if sys.platform == "win32":
+            args = [subprocess.list2cmdline([a]) for a in args]
+        os.execv(sys.executable, args)
+
+    def watch_agent(self) -> None:
+        now = time.monotonic()
+        if self.agent is None:
+            if now >= self.start_at:
+                self.start_agent()
+            return
+
+        code = self.agent.poll()
+        if code is None:
+            if now - self.started >= HEALTHY_AFTER_S and (self.failures or self.updater.on_trial):
+                self.failures = 0
+                self.updater.accept()
+            return
+
+        self.agent = None
+        # Exit code 0 is a restart someone asked for.
+        lived = now - self.started
+        if (code == 0 and lived >= 5) or lived >= HEALTHY_AFTER_S:
+            self.failures = 0
+            self.start_at = now + 1
+            log(f"Agent exited with code {code}.")
+            return
+        self.failures += 1
+        if self.failures >= FAILURES_BEFORE_ROLLBACK and self.updater.on_trial:
+            log("The updated agent keeps failing.")
+            if self.updater.rollback():
+                self.restart_self()
+        delay = min(MAX_BACKOFF_S, 5 * 2**self.failures)
+        self.start_at = now + delay
+        log(f"Agent failed with code {code}. Starting it again in {delay}s.")
+
+    def reboot_if_due(self) -> None:
+        if not self.reboot_after or uptime() < self.reboot_after:
+            return
+        log("Scheduled reboot")
+        self.stop_agent()
+        if sys.platform == "win32":
+            command = ["shutdown", "/r", "/t", "1"]
+        else:
+            command = ["sudo", "-n", "reboot"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        if result.returncode:
+            log(f"Could not reboot, will try again in an hour: {result.stderr.strip()}")
+            self.reboot_after = uptime() + 3600
+        else:
+            self.stopping.wait(120)
+
+    def step(self) -> None:
+        self.watch_agent()
+        if time.monotonic() >= self.next_update:
+            self.next_update = time.monotonic() + UPDATE_INTERVAL_S
+            if self.updater.update():
+                self.restart_self()
+            self.reboot_if_due()
+
+    def run(self) -> None:
+        schedule = f"every {self.reboot_after / 3600:g} hours" if self.reboot_after else "off"
+        log(f"Project: {self.root}. Scheduled reboot: {schedule}.")
+        while not self.stopping.is_set():
+            try:
+                self.step()
+            except Exception as e:
+                log(f"Launcher error: {type(e).__name__}: {e}")
+                self.stopping.wait(10)
+            self.stopping.wait(1)
+        log("Stopping")
+        self.stop_agent()
+
+
+def main() -> None:
+    launcher = Launcher()
+    for name in ("SIGTERM", "SIGINT"):
+        signal.signal(getattr(signal, name), lambda *_: launcher.stopping.set())
+    launcher.run()
+
 
 if __name__ == "__main__":
     main()

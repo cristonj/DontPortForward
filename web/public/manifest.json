@@ -1,12 +1,11 @@
 {
   "name": "DontPortForward",
-  "short_name": "DPF Console",
-  "description": "Remote device management console",
+  "short_name": "DPF",
+  "description": "Run commands on your own computers from any browser, with no open ports.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
-  "orientation": "portrait",
+  "background_color": "#10121a",
+  "theme_color": "#171923",
   "icons": [
     {
       "src": "/icon-144.png",

@@ -1,0 +1,22 @@
+name: Something is broken
+description: The console, the agent or the setup guide does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include what you expected instead.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      placeholder: Raspberry Pi 4, Debian 12, Python 3.11
+  - type: textarea
+    id: log
+    attributes:
+      label: Agent log
+      description: "On Linux: journalctl -u dpf -n 50. Remove emails, keys and anything private first."
+      render: text

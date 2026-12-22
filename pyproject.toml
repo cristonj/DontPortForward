@@ -1,0 +1,13 @@
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["agent"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM"]
+# Running shell commands is the point of this project. S1xx also flags asserts in tests.
+ignore = ["S101", "S110", "S112", "S311", "S602", "S603", "S606", "S607", "SIM105", "UP007", "UP035", "UP045"]
+
+[tool.ruff.lint.per-file-ignores]
+"agent/tests/*" = ["S"]
+"wrapper/test_launcher.py" = ["S"]
