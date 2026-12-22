@@ -1,27 +1,30 @@
-# General
+# Secrets
+.env
+.env.*
+!.env.example
+serviceAccountKey.json
+service_account.json
+*credentials*.json
+*firebase-adminsdk*.json
+
+# Agent
+agent/shared/
+agent/.sync/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ruff_cache/
+
+# Web
+node_modules/
+.next/
+
+# Editors and systems
 .DS_Store
 .idea/
 .vscode/
 *.swp
 *.log
-
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-venv/
-.env.local
-*.egg-info/
-dist/
-build/
-
-# Node/JS (if we use a web frontend or electron)
-node_modules/
-npm-debug.log
-yarn-error.log
-.next/
-
-# Project specific
-config.json
-service_account.json
-
