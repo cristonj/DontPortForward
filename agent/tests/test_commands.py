@@ -147,7 +147,8 @@ class CommandTest(unittest.TestCase):
 
     @unittest.skipUnless(POSIX, "process groups")
     def test_kill_stops_children_of_the_shell(self):
-        child = self.script("import os, time; print(os.getpid()); time.sleep(60)")
+        # One write for each line, or the two children can mix theirs.
+        child = self.script("import os, time; os.write(1, b'%d\\n' % os.getpid()); time.sleep(60)")
         ref, command = self.queue(command=f"{child} & {child}; true")
         ref.wait_for(lambda _: command.stdout.total == 2)
         pids = [int(p) for p in command.stdout.text().split()]
